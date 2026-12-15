@@ -200,4 +200,467 @@ jobs:
 
                       val results = mutableListOf<LocationSuggestion>()
                       for (i in 0 until minOf(lats.length(), 6)) {
-                          val disp = displayNames?.opt
+                          val disp = displayNames?.optString(i)?.takeIf { it.isNotBlank() && it != "null" } ?: trimmed
+                          val cityVal = cities?.optString(i)?.takeIf { it.isNotBlank() && it != "null" } ?: disp
+                          val addrVal = addresses?.optString(i)?.takeIf { it.isNotBlank() && it != "null" && it != cityVal } ?: ""
+                          val regionVal = adminDistricts?.optString(i)?.takeIf { it.isNotBlank() && it != "null" } ?: ""
+
+                          val fullLabel = buildString {
+                              append(disp)
+                              if (addrVal.isNotBlank() && !disp.contains(addrVal)) append(", $addrVal")
+                              if (regionVal.isNotBlank() && !disp.contains(regionVal)) append(" ($regionVal)")
+                          }
+
+                          results.add(
+                              LocationSuggestion(
+                                  city = cityVal,
+                                  street = if (addrVal.isNotBlank()) addrVal else if (disp != cityVal) disp else "",
+                                  displayLabel = fullLabel,
+                                  lat = lats.getDouble(i),
+                                  lon = lons.getDouble(i)
+                              )
+                          )
+                      }
+                      results
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              fun selectLocation(suggestion: LocationSuggestion) {
+                  currentLat = suggestion.lat
+                  currentLon = suggestion.lon
+                  currentCity = suggestion.city
+                  currentStreet = suggestion.street
+              }
+
+              suspend fun fetchWeather(): WeatherState = withContext(Dispatchers.IO) {
+                  val todayStr = formatRuShortDate(LocalDate.now())
+                  try {
+                      val urlStr = "https://api.weather.com/v3/wx/forecast/hourly/2day?apiKey=$TWC_API_KEY&geocode=$currentLat,$currentLon&language=ru-RU&units=m&format=json"
+                      val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                          setRequestProperty("User-Agent", "Mozilla/5.0")
+                          connectTimeout = 6000
+                      }
+                      val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                      val temps = json.getJSONArray("temperature")
+                      val winds = json.getJSONArray("windSpeed")
+                      val phrases = json.getJSONArray("wxPhraseLong")
+                      val times = json.getJSONArray("validTimeLocal")
+
+                      val hourlyList = mutableListOf<HourlyItem>()
+                      val dailyMap = linkedMapOf<LocalDate, MutableList<Pair<Int, String>>>()
+
+                      for (i in 0 until minOf(times.length(), 36)) {
+                          val rawTime = times.getString(i).substring(0, 19)
+                          val ldt = LocalDateTime.parse(rawTime)
+                          val dShort = formatRuShortDate(ldt.toLocalDate())
+                          val tStr = String.format("%02d:00", ldt.hour)
+                          val tVal = temps.getInt(i)
+                          val pVal = phrases.getString(i)
+                          hourlyList.add(HourlyItem(dShort, tStr, tVal, pVal))
+                          dailyMap.getOrPut(ldt.toLocalDate()) { mutableListOf() }.add(tVal to pVal)
+                      }
+
+                      val dailyList = dailyMap.entries.map { (date, entries) ->
+                          DailyItem(
+                              dateShort = formatRuShortDate(date),
+                              dayName = date.format(dayNameFmt).uppercase(ruLocale),
+                              tempMax = entries.maxOf { it.first },
+                              tempMin = entries.minOf { it.first },
+                              phrase = entries[entries.size / 2].second
+                          )
+                      }
+
+                      WeatherState(
+                          locationTitle = currentCity,
+                          streetSubtitle = currentStreet,
+                          currentDateShort = todayStr,
+                          currentTemp = temps.getInt(0),
+                          windSpeed = (winds.getDouble(0) / 3.6).toInt(),
+                          phrase = phrases.getString(0),
+                          hourly = hourlyList,
+                          daily = dailyList
+                      )
+                  } catch (e: Exception) {
+                      val fallbackUrl = "https://api.open-meteo.com/v1/forecast?latitude=$currentLat&longitude=$currentLon&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&timezone=auto&forecast_days=3"
+                      val json = JSONObject(URL(fallbackUrl).readText())
+                      val cur = json.getJSONObject("current")
+                      val hObj = json.getJSONObject("hourly")
+                      val times = hObj.getJSONArray("time")
+                      val temps = hObj.getJSONArray("temperature_2m")
+                      val codes = hObj.getJSONArray("weather_code")
+                      val hourlyList = mutableListOf<HourlyItem>()
+                      val dailyMap = linkedMapOf<LocalDate, MutableList<Pair<Int, String>>>()
+
+                      for (i in 0 until minOf(times.length(), 48)) {
+                          val ldt = LocalDateTime.parse(times.getString(i))
+                          val dShort = formatRuShortDate(ldt.toLocalDate())
+                          val tVal = temps.getDouble(i).toInt()
+                          val pVal = decodeCode(codes.getInt(i))
+                          hourlyList.add(HourlyItem(dShort, String.format("%02d:00", ldt.hour), tVal, pVal))
+                          dailyMap.getOrPut(ldt.toLocalDate()) { mutableListOf() }.add(tVal to pVal)
+                      }
+                      val dailyList = dailyMap.entries.map { (date, entries) ->
+                          DailyItem(formatRuShortDate(date), date.format(dayNameFmt).uppercase(ruLocale), entries.maxOf { it.first }, entries.minOf { it.first }, entries[entries.size / 2].second)
+                      }
+                      WeatherState(currentCity, currentStreet, todayStr, cur.getDouble("temperature_2m").toInt(), cur.getDouble("wind_speed_10m").toInt(), decodeCode(cur.getInt("weather_code")), hourlyList, dailyList)
+                  }
+              }
+
+              private fun decodeCode(code: Int): String = when (code) {
+                  0 -> "Ясно"; 1, 2, 3 -> "Облачно"; 45, 48 -> "Туман"
+                  51, 53, 55, 61, 63, 65 -> "Дождь"; 71, 73, 75, 77, 85, 86 -> "Снег"
+                  95, 96, 99 -> "Гроза"; else -> "Пасмурно"
+              }
+          }
+          EOF
+          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/WeatherWidget.kt
+          package com.perm.weatherwidget
+          import android.content.Context
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.glance.*
+          import androidx.glance.action.actionStartActivity
+          import androidx.glance.action.clickable
+          import androidx.glance.appwidget.*
+          import androidx.glance.layout.*
+          import androidx.glance.text.*
+          import androidx.glance.unit.ColorProvider
+
+          class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
+              override val glanceAppWidget: GlanceAppWidget = PermWeatherGlanceWidget()
+          }
+
+          class PermWeatherGlanceWidget : GlanceAppWidget() {
+              override suspend fun provideGlance(context: Context, id: GlanceId) {
+                  val state = WeatherRepository.fetchWeather()
+                  provideContent { WidgetCard(state) }
+              }
+              @Composable
+              private fun WidgetCard(state: WeatherState) {
+                  Box(
+                      modifier = GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_bg_reze))
+                          .clickable(actionStartActivity<MainActivity>()).padding(18.dp),
+                      contentAlignment = Alignment.CenterStart
+                  ) {
+                      Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Column(modifier = GlanceModifier.defaultWeight()) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Text(state.locationTitle.uppercase(), style = TextStyle(color = ColorProvider(Color(0xFF7DD3FC)), fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                                  Text("  ·  ${state.currentDateShort}", style = TextStyle(color = ColorProvider(Color(0xFF93C5FD)), fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                              }
+                              Spacer(GlanceModifier.height(2.dp))
+                              Text("${if (state.currentTemp > 0) "+" else ""}${state.currentTemp}°", style = TextStyle(color = ColorProvider(Color(0xFFF0F9FF)), fontSize = 44.sp, fontWeight = FontWeight.Bold))
+                              if (state.streetSubtitle.isNotBlank()) {
+                                  Text(state.streetSubtitle, style = TextStyle(color = ColorProvider(Color(0xFF60A5FA)), fontSize = 11.sp))
+                              }
+                          }
+                          Column(horizontalAlignment = Alignment.End) {
+                              Text(state.phrase, style = TextStyle(color = ColorProvider(Color(0xFFBAE6FD)), fontSize = 15.sp, fontWeight = FontWeight.Medium))
+                              Spacer(GlanceModifier.height(6.dp))
+                              Text("Ветер ${state.windSpeed} м/с", style = TextStyle(color = ColorProvider(Color(0xFF60A5FA)), fontSize = 12.sp))
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/MainActivity.kt
+          package com.perm.weatherwidget
+          import android.os.Bundle
+          import android.view.WindowManager
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.animation.core.*
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.interaction.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.*
+          import androidx.compose.foundation.shape.*
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.rounded.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.*
+          import androidx.compose.ui.draw.*
+          import androidx.compose.ui.focus.FocusRequester
+          import androidx.compose.ui.focus.focusRequester
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.*
+          import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.*
+          import androidx.glance.appwidget.updateAll
+          import dev.chrisbanes.haze.*
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.launch
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                  window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                  setContent { MaterialTheme(colorScheme = darkColorScheme()) { WeatherLiquidGlassSheet(onClose = { finish() }) } }
+              }
+          }
+
+          @Composable
+          fun WeatherLiquidGlassSheet(onClose: () -> Unit) {
+              val scope = rememberCoroutineScope()
+              var weather by remember { mutableStateOf(WeatherState()) }
+              var searchQuery by remember { mutableStateOf("") }
+              var suggestions by remember { mutableStateOf<List<LocationSuggestion>>(emptyList()) }
+              var showSearch by remember { mutableStateOf(false) }
+              var selectedTab by remember { mutableIntStateOf(0) }
+              val context = androidx.compose.ui.platform.LocalContext.current
+              val hazeState = remember { HazeState() }
+              val focusRequester = remember { FocusRequester() }
+              val keyboardController = LocalSoftwareKeyboardController.current
+
+              LaunchedEffect(Unit) {
+                  weather = WeatherRepository.fetchWeather()
+                  PermWeatherGlanceWidget().updateAll(context)
+              }
+
+              LaunchedEffect(showSearch) {
+                  if (showSearch) {
+                      delay(120)
+                      focusRequester.requestFocus()
+                      keyboardController?.show()
+                  }
+              }
+
+              LaunchedEffect(searchQuery) {
+                  if (searchQuery.trim().length < 2) {
+                      suggestions = emptyList()
+                  } else {
+                      delay(350)
+                      suggestions = WeatherRepository.getSuggestionsWeatherCom(searchQuery)
+                  }
+              }
+
+              val infiniteTransition = rememberInfiniteTransition(label = "reze_gradient")
+              val shift by infiniteTransition.animateFloat(
+                  initialValue = 0f, targetValue = 900f,
+                  animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse), label = "shift"
+              )
+
+              val rezeBlueBrush = Brush.linearGradient(
+                  colors = listOf(Color(0xFF04070D), Color(0xFF0B1933), Color(0xFF132F63), Color(0xFF071124)),
+                  start = Offset(shift * 0.35f, 0f), end = Offset(850f - shift * 0.35f, 1400f)
+              )
+
+              val glassStyle = HazeStyle(
+                  tint = Color(0xFF081226).copy(alpha = 0.58f),
+                  blurRadius = 24.dp,
+                  noiseFactor = 0.04f
+              )
+
+              Box(modifier = Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+                  Box(
+                      modifier = Modifier.fillMaxSize().clickable(
+                          interactionSource = remember { MutableInteractionSource() },
+                          indication = null,
+                          onClick = onClose
+                      )
+                  )
+
+                  Box(
+                      modifier = Modifier.fillMaxWidth().fillMaxHeight(0.84f).clip(RoundedCornerShape(36.dp))
+                          .background(Color(0xFF04070D)).border(1.2.dp, Color(0xFF60A5FA).copy(alpha = 0.32f), RoundedCornerShape(36.dp))
+                  ) {
+                      LazyColumn(
+                          modifier = Modifier.fillMaxSize().background(rezeBlueBrush).haze(state = hazeState, style = glassStyle),
+                          contentPadding = PaddingValues(top = if (showSearch) 215.dp else 145.dp, bottom = 105.dp, start = 18.dp, end = 18.dp),
+                          verticalArrangement = Arrangement.spacedBy(10.dp)
+                      ) {
+                          item {
+                              Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                  Column {
+                                      Text(weather.currentDateShort.uppercase(), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                                      Text("${if (weather.currentTemp > 0) "+" else ""}${weather.currentTemp}°", fontSize = 82.sp, fontWeight = FontWeight.Black, color = Color(0xFFF0F9FF), letterSpacing = (-3).sp)
+                                  }
+                                  Column(horizontalAlignment = Alignment.End) {
+                                      Text(weather.phrase, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFFBAE6FD))
+                                      Text("Ветер ${weather.windSpeed} м/с", fontSize = 14.sp, color = Color(0xFF60A5FA))
+                                  }
+                              }
+                          }
+                          if (selectedTab == 0) {
+                              items(weather.hourly) { item -> ExpressiveHourRow(item) }
+                          } else {
+                              items(weather.daily) { day -> ExpressiveDayRow(day) }
+                          }
+                      }
+
+                      Column(
+                          modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp)
+                              .clip(RoundedCornerShape(28.dp)).hazeChild(state = hazeState, shape = RoundedCornerShape(28.dp))
+                              .background(Brush.verticalGradient(listOf(Color(0xFF38BDF8).copy(alpha = 0.16f), Color(0xFF0A162E).copy(alpha = 0.55f))))
+                              .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.38f), RoundedCornerShape(28.dp))
+                              .padding(horizontal = 18.dp, vertical = 13.dp)
+                      ) {
+                          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                              Column(modifier = Modifier.weight(1f)) {
+                                  val topCaption = if (weather.streetSubtitle.isNotBlank()) "WEATHER.COM · ${weather.streetSubtitle.uppercase()}" else "WEATHER.COM"
+                                  Text(topCaption, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8), maxLines = 1)
+                                  Text(weather.locationTitle, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+                              }
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  ExpressiveSpringButton(onClick = { showSearch = !showSearch; if (!showSearch) { searchQuery = ""; suggestions = emptyList() } }) {
+                                      Icon(Icons.Rounded.Search, "Поиск", tint = Color(0xFFBAE6FD))
+                                  }
+                                  ExpressiveSpringButton(onClick = { scope.launch { weather = WeatherRepository.fetchWeather(); PermWeatherGlanceWidget().updateAll(context) } }) {
+                                      Icon(Icons.Rounded.Refresh, "Обновить", tint = Color(0xFFBAE6FD))
+                                  }
+                              }
+                          }
+                          if (showSearch) {
+                              Spacer(Modifier.height(10.dp))
+                              OutlinedTextField(
+                                  value = searchQuery,
+                                  onValueChange = { searchQuery = it },
+                                  placeholder = { Text("Введите город или улицу...", color = Color(0xFF93C5FD).copy(0.65f), fontSize = 13.sp) },
+                                  singleLine = true,
+                                  shape = RoundedCornerShape(20.dp),
+                                  colors = OutlinedTextFieldDefaults.colors(
+                                      focusedTextColor = Color.White,
+                                      unfocusedTextColor = Color.White,
+                                      cursorColor = Color(0xFF38BDF8),
+                                      focusedBorderColor = Color(0xFF38BDF8),
+                                      unfocusedBorderColor = Color(0xFF7DD3FC).copy(alpha = 0.4f)
+                                  ),
+                                  modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                                  trailingIcon = {
+                                      if (searchQuery.isNotEmpty()) {
+                                          IconButton(onClick = { searchQuery = ""; suggestions = emptyList() }) {
+                                              Icon(Icons.Rounded.Close, "Очистить", tint = Color(0xFF7DD3FC))
+                                          }
+                                      }
+                                  }
+                              )
+                              if (suggestions.isNotEmpty()) {
+                                  Spacer(Modifier.height(8.dp))
+                                  Column(
+                                      modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                          .background(Color(0xFF060E1F).copy(alpha = 0.92f))
+                                          .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.3f), RoundedCornerShape(18.dp))
+                                  ) {
+                                      suggestions.forEachIndexed { idx, item ->
+                                          Row(
+                                              modifier = Modifier.fillMaxWidth().clickable {
+                                                  WeatherRepository.selectLocation(item)
+                                                  searchQuery = ""
+                                                  suggestions = emptyList()
+                                                  showSearch = false
+                                                  keyboardController?.hide()
+                                                  scope.launch {
+                                                      weather = WeatherRepository.fetchWeather()
+                                                      PermWeatherGlanceWidget().updateAll(context)
+                                                  }
+                                              }.padding(horizontal = 14.dp, vertical = 11.dp),
+                                              verticalAlignment = Alignment.CenterVertically
+                                          ) {
+                                              Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                                              Spacer(Modifier.width(8.dp))
+                                              Text(item.displayLabel, fontSize = 13.sp, color = Color(0xFFF0F9FF), maxLines = 2)
+                                          }
+                                          if (idx < suggestions.lastIndex) {
+                                              HorizontalDivider(color = Color(0xFF38BDF8).copy(alpha = 0.14f))
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                      }
+
+                      Row(
+                          modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(12.dp)
+                              .clip(RoundedCornerShape(30.dp)).hazeChild(state = hazeState, shape = RoundedCornerShape(30.dp))
+                              .background(Brush.verticalGradient(listOf(Color(0xFF0A162E).copy(alpha = 0.52f), Color(0xFF38BDF8).copy(alpha = 0.14f))))
+                              .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.38f), RoundedCornerShape(30.dp))
+                              .padding(6.dp),
+                          horizontalArrangement = Arrangement.spacedBy(6.dp)
+                      ) {
+                          GlassNavPill(text = "По часам", selected = selectedTab == 0, modifier = Modifier.weight(1f)) { selectedTab = 0 }
+                          GlassNavPill(text = "По дням", selected = selectedTab == 1, modifier = Modifier.weight(1f)) { selectedTab = 1 }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun GlassNavPill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+              val bg = if (selected) Color(0xFF1D4ED8).copy(alpha = 0.55f) else Color.Transparent
+              val borderCol = if (selected) Color(0xFF7DD3FC).copy(alpha = 0.5f) else Color.Transparent
+              Box(
+                  modifier = modifier.height(44.dp).clip(RoundedCornerShape(24.dp)).background(bg)
+                      .border(1.dp, borderCol, RoundedCornerShape(24.dp)).clickable(onClick = onClick),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Text(text, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) Color.White else Color(0xFF93C5FD))
+              }
+          }
+
+          @Composable
+          fun ExpressiveSpringButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+              val interactionSource = remember { MutableInteractionSource() }
+              val isPressed by interactionSource.collectIsPressedAsState()
+              val scale by animateFloatAsState(if (isPressed) 0.84f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "s")
+              Box(
+                  modifier = Modifier.scale(scale).size(42.dp).clip(CircleShape).background(Color(0xFF1E3A8A).copy(alpha = 0.45f))
+                      .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.35f), CircleShape).clickable(interactionSource, null, onClick = onClick),
+                  contentAlignment = Alignment.Center
+              ) { content() }
+          }
+
+          @Composable
+          fun ExpressiveHourRow(item: HourlyItem) {
+              val interactionSource = remember { MutableInteractionSource() }
+              val isPressed by interactionSource.collectIsPressedAsState()
+              val scale by animateFloatAsState(if (isPressed) 0.94f else 1f, spring(Spring.DampingRatioMediumBouncy), label = "r")
+              Row(
+                  modifier = Modifier.scale(scale).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color(0xFF0F2347).copy(alpha = 0.48f))
+                      .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.18f), RoundedCornerShape(22.dp)).clickable(interactionSource, null) {}.padding(horizontal = 16.dp, vertical = 13.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Column {
+                      Text(item.time, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF0F9FF))
+                      Text(item.dateShort, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF38BDF8))
+                  }
+                  Text(item.phrase, fontSize = 13.sp, color = Color(0xFFBAE6FD), modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                  Text("${if (item.temp > 0) "+" else ""}${item.temp}°", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+              }
+          }
+
+          @Composable
+          fun ExpressiveDayRow(day: DailyItem) {
+              Row(
+                  modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color(0xFF0F2347).copy(alpha = 0.48f))
+                      .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.18f), RoundedCornerShape(22.dp)).padding(horizontal = 16.dp, vertical = 14.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Column {
+                      Text(day.dateShort, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF0F9FF))
+                      Text(day.dayName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                  }
+                  Text(day.phrase, fontSize = 13.sp, color = Color(0xFFBAE6FD), modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                  Text("${if (day.tempMax > 0) "+" else ""}${day.tempMax}° / ${if (day.tempMin > 0) "+" else ""}${day.tempMin}°", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+              }
+          }
+          EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Build APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PermWeather-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
