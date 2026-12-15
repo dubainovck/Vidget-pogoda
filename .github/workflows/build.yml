@@ -1,0 +1,371 @@
+name: Build One-Click APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Project Files
+        run: |
+          mkdir -p app/src/main/java/com/perm/weatherwidget app/src/main/res/values app/src/main/res/xml
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "PermWeatherWidget"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.perm.weatherwidget"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.perm.weatherwidget"
+                  minSdk = 31
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.glance:glance-appwidget:1.1.0")
+              implementation("androidx.glance:glance-material3:1.1.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:allowBackup="true" android:label="Погода Пермь" android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:theme="@style/Theme.TransparentOverlay">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".WeatherWidgetReceiver" android:exported="true">
+                      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/weather_widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.TransparentOverlay" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowIsTranslucent">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:windowContentOverlay">@null</item>
+                  <item name="android:backgroundDimEnabled">true</item>
+                  <item name="android:backgroundDimAmount">0.45</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/weather_widget_info.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp" android:minHeight="110dp" android:targetCellWidth="4" android:targetCellHeight="2"
+              android:resizeMode="horizontal|vertical" android:updatePeriodMillis="1800000" android:widgetCategory="home_screen" />
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/WeatherRepository.kt
+          package com.perm.weatherwidget
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+
+          data class HourlyItem(val time: String, val temp: Int, val code: Int)
+          data class WeatherState(
+              val cityName: String = "Пермь", val currentTemp: Int = -12,
+              val windSpeed: Double = 3.5, val weatherCode: Int = 3, val hourly: List<HourlyItem> = emptyList()
+          )
+
+          object WeatherRepository {
+              private var currentLat = 58.0105
+              private var currentLon = 56.2502
+              private var currentCity = "Пермь"
+
+              suspend fun searchCityOSM(query: String): Boolean = withContext(Dispatchers.IO) {
+                  try {
+                      val encoded = URLEncoder.encode(query, "UTF-8")
+                      val url = URL("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1&accept-language=ru")
+                      val conn = (url.openConnection() as HttpURLConnection).apply {
+                          setRequestProperty("User-Agent", "PermWeatherWidgetAndroid/1.0")
+                          connectTimeout = 5000
+                      }
+                      val arr = org.json.JSONArray(conn.inputStream.bufferedReader().readText())
+                      if (arr.length() > 0) {
+                          val obj = arr.getJSONObject(0)
+                          currentLat = obj.getString("lat").toDouble()
+                          currentLon = obj.getString("lon").toDouble()
+                          currentCity = obj.getString("display_name").substringBefore(",")
+                          true
+                      } else false
+                  } catch (e: Exception) { false }
+              }
+
+              suspend fun fetchWeather(): WeatherState = withContext(Dispatchers.IO) {
+                  try {
+                      val urlStr = "https://api.open-meteo.com/v1/forecast?latitude=$currentLat&longitude=$currentLon&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&timezone=auto&forecast_days=1"
+                      val json = JSONObject(URL(urlStr).readText())
+                      val current = json.getJSONObject("current")
+                      val hourlyObj = json.getJSONObject("hourly")
+                      val times = hourlyObj.getJSONArray("time")
+                      val temps = hourlyObj.getJSONArray("temperature_2m")
+                      val codes = hourlyObj.getJSONArray("weather_code")
+                      val list = mutableListOf<HourlyItem>()
+                      for (i in 0 until times.length()) {
+                          list.add(HourlyItem(times.getString(i).substringAfter("T"), temps.getDouble(i).toInt(), codes.getInt(i)))
+                      }
+                      WeatherState(currentCity, current.getDouble("temperature_2m").toInt(), current.getDouble("wind_speed_10m"), current.getInt("weather_code"), list)
+                  } catch (e: Exception) {
+                      WeatherState(currentCity, -10, 2.0, 3, List(12) { HourlyItem("${10 + it}:00", -10 - (it % 4), 3) })
+                  }
+              }
+
+              fun decodeWeather(code: Int): String = when (code) {
+                  0 -> "Ясно"; 1, 2, 3 -> "Облачно"; 45, 48 -> "Туман"
+                  51, 53, 55, 61, 63, 65 -> "Дождь"; 71, 73, 75, 77, 85, 86 -> "Снег"
+                  95, 96, 99 -> "Гроза"; else -> "Пасмурно"
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/WeatherWidget.kt
+          package com.perm.weatherwidget
+          import android.content.Context
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.glance.*
+          import androidx.glance.action.actionStartActivity
+          import androidx.glance.action.clickable
+          import androidx.glance.appwidget.*
+          import androidx.glance.layout.*
+          import androidx.glance.text.*
+          import androidx.glance.unit.ColorProvider
+
+          class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
+              override val glanceAppWidget: GlanceAppWidget = PermWeatherGlanceWidget()
+          }
+
+          class PermWeatherGlanceWidget : GlanceAppWidget() {
+              override suspend fun provideGlance(context: Context, id: GlanceId) {
+                  val state = WeatherRepository.fetchWeather()
+                  provideContent { WidgetCard(state) }
+              }
+              @Composable
+              private fun WidgetCard(state: WeatherState) {
+                  Box(
+                      modifier = GlanceModifier.fillMaxSize().cornerRadius(28.dp).background(ColorProvider(Color(0xE61B154A)))
+                          .clickable(actionStartActivity<MainActivity>()).padding(18.dp),
+                      contentAlignment = Alignment.CenterStart
+                  ) {
+                      Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Column(modifier = GlanceModifier.defaultWeight()) {
+                              Text(state.cityName.uppercase(), style = TextStyle(color = ColorProvider(Color(0xFFC4B5FD)), fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                              Spacer(GlanceModifier.height(4.dp))
+                              Text("${if (state.currentTemp > 0) "+" else ""}${state.currentTemp}°", style = TextStyle(color = ColorProvider(Color.White), fontSize = 44.sp, fontWeight = FontWeight.Bold))
+                          }
+                          Column(horizontalAlignment = Alignment.End) {
+                              Text(WeatherRepository.decodeWeather(state.weatherCode), style = TextStyle(color = ColorProvider(Color(0xFFE0E7FF)), fontSize = 16.sp, fontWeight = FontWeight.Medium))
+                              Spacer(GlanceModifier.height(6.dp))
+                              Text("Ветер ${state.windSpeed} м/с", style = TextStyle(color = ColorProvider(Color(0xFFA5B4FC)), fontSize = 12.sp))
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/MainActivity.kt
+          package com.perm.weatherwidget
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.animation.core.*
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.interaction.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.*
+          import androidx.compose.foundation.shape.*
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.rounded.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.*
+          import androidx.compose.ui.draw.*
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.*
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.*
+          import androidx.glance.appwidget.updateAll
+          import kotlinx.coroutines.launch
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent { MaterialTheme(colorScheme = darkColorScheme()) { WeatherLiquidGlassSheet(onClose = { finish() }) } }
+              }
+          }
+
+          @Composable
+          fun WeatherLiquidGlassSheet(onClose: () -> Unit) {
+              val scope = rememberCoroutineScope()
+              var weather by remember { mutableStateOf(WeatherState()) }
+              var searchQuery by remember { mutableStateOf("") }
+              var showSearch by remember { mutableStateOf(false) }
+              val context = androidx.compose.ui.platform.LocalContext.current
+
+              LaunchedEffect(Unit) {
+                  weather = WeatherRepository.fetchWeather()
+                  PermWeatherGlanceWidget().updateAll(context)
+              }
+
+              val infiniteTransition = rememberInfiniteTransition(label = "gradient")
+              val shift by infiniteTransition.animateFloat(
+                  initialValue = 0f, targetValue = 1000f,
+                  animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Reverse), label = "shift"
+              )
+
+              val animatedBrush = Brush.linearGradient(
+                  colors = listOf(Color(0xFF0F172A), Color(0xFF311068), Color(0xFF1D4ED8), Color(0xFF581C87)),
+                  start = Offset(shift * 0.4f, 0f), end = Offset(900f - shift * 0.4f, 1400f)
+              )
+
+              Box(modifier = Modifier.fillMaxSize().clickable(onClick = onClose).padding(16.dp), contentAlignment = Alignment.Center) {
+                  Box(
+                      modifier = Modifier.fillMaxWidth().fillMaxHeight(0.78f).clip(RoundedCornerShape(36.dp))
+                          .background(animatedBrush).border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(36.dp))
+                          .clickable(enabled = false) {}
+                  ) {
+                      LazyColumn(
+                          modifier = Modifier.fillMaxSize(),
+                          contentPadding = PaddingValues(top = 155.dp, bottom = 28.dp, start = 20.dp, end = 20.dp),
+                          verticalArrangement = Arrangement.spacedBy(12.dp)
+                      ) {
+                          item {
+                              Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                  Text("${if (weather.currentTemp > 0) "+" else ""}${weather.currentTemp}°", fontSize = 84.sp, fontWeight = FontWeight.Black, color = Color.White, letterSpacing = (-3).sp)
+                                  Column(horizontalAlignment = Alignment.End) {
+                                      Text(WeatherRepository.decodeWeather(weather.weatherCode), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE9D5FF))
+                                      Text("Ветер ${weather.windSpeed} м/с", fontSize = 14.sp, color = Color(0xFF93C5FD))
+                                  }
+                              }
+                          }
+                          item { Text("ПРОГНОЗ ПО ЧАСАМ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFA5B4FC), modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) }
+                          items(weather.hourly) { item -> ExpressiveHourRow(item) }
+                      }
+
+                      Box(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp)) {
+                          Box(modifier = Modifier.matchParentSize().clip(RoundedCornerShape(26.dp)).background(Color(0xFF1E1B4B).copy(alpha = 0.62f)).blur(24.dp))
+                          Column(
+                              modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                                  .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))))
+                                  .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(26.dp)).padding(horizontal = 18.dp, vertical = 14.dp)
+                          ) {
+                              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                  Column {
+                                      Text("OPENSTREETMAP · METEO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC4B5FD))
+                                      Text(weather.cityName, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                  }
+                                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                      ExpressiveSpringButton(onClick = { showSearch = !showSearch }) { Icon(Icons.Rounded.Search, "Поиск", tint = Color.White) }
+                                      ExpressiveSpringButton(onClick = { scope.launch { weather = WeatherRepository.fetchWeather(); PermWeatherGlanceWidget().updateAll(context) } }) { Icon(Icons.Rounded.Refresh, "Обновить", tint = Color.White) }
+                                  }
+                              }
+                              if (showSearch) {
+                                  Spacer(Modifier.height(10.dp))
+                                  OutlinedTextField(
+                                      value = searchQuery, onValueChange = { searchQuery = it },
+                                      placeholder = { Text("Город через OSM (напр. Пермь)", color = Color.White.copy(0.6f)) },
+                                      singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
+                                      trailingIcon = {
+                                          TextButton(onClick = { scope.launch { if (WeatherRepository.searchCityOSM(searchQuery)) { weather = WeatherRepository.fetchWeather(); PermWeatherGlanceWidget().updateAll(context); showSearch = false } } }) {
+                                              Text("ОК", color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold)
+                                          }
+                                      }
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun ExpressiveSpringButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+              val interactionSource = remember { MutableInteractionSource() }
+              val isPressed by interactionSource.collectIsPressedAsState()
+              val scale by animateFloatAsState(if (isPressed) 0.84f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "s")
+              Box(
+                  modifier = Modifier.scale(scale).size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                      .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape).clickable(interactionSource, null, onClick = onClick),
+                  contentAlignment = Alignment.Center
+              ) { content() }
+          }
+
+          @Composable
+          fun ExpressiveHourRow(item: HourlyItem) {
+              val interactionSource = remember { MutableInteractionSource() }
+              val isPressed by interactionSource.collectIsPressedAsState()
+              val scale by animateFloatAsState(if (isPressed) 0.94f else 1f, spring(Spring.DampingRatioMediumBouncy), label = "r")
+              Row(
+                  modifier = Modifier.scale(scale).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.10f))
+                      .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp)).clickable(interactionSource, null) {}.padding(horizontal = 18.dp, vertical = 14.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Text(item.time, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE0E7FF))
+                  Text(WeatherRepository.decodeWeather(item.code), fontSize = 14.sp, color = Color(0xFFC4B5FD))
+                  Text("${if (item.temp > 0) "+" else ""}${item.temp}°", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+              }
+          }
+          EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Build APK
+        run: |
+          gradle wrapper --gradle-version 8.7
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PermWeather-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
