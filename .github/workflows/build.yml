@@ -43,8 +43,8 @@ jobs:
                   applicationId = "com.perm.weatherwidget"
                   minSdk = 31
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "2.2"
+                  versionCode = 5
+                  versionName = "2.3"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
@@ -95,7 +95,7 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
-                      android:windowSoftInputMode="adjustResize"
+                      android:windowSoftInputMode="stateVisible|adjustResize"
                       android:theme="@style/Theme.TransparentOverlay">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -113,12 +113,12 @@ jobs:
           cat << 'EOF' > app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <style name="Theme.TransparentOverlay" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:windowIsTranslucent">true</item>
+              <style name="Theme.TransparentOverlay" parent="android:Theme.Material.NoActionBar.Translucent">
                   <item name="android:windowBackground">@android:color/transparent</item>
                   <item name="android:windowContentOverlay">@null</item>
                   <item name="android:backgroundDimEnabled">true</item>
                   <item name="android:backgroundDimAmount">0.55</item>
+                  <item name="android:windowSoftInputMode">adjustResize</item>
               </style>
           </resources>
           EOF
@@ -372,6 +372,7 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/MainActivity.kt
           package com.perm.weatherwidget
           import android.os.Bundle
+          import android.view.WindowManager
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.compose.animation.core.*
@@ -401,6 +402,8 @@ jobs:
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                  window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                   setContent { MaterialTheme(colorScheme = darkColorScheme()) { WeatherLiquidGlassSheet(onClose = { finish() }) } }
               }
           }
@@ -425,7 +428,7 @@ jobs:
 
               LaunchedEffect(showSearch) {
                   if (showSearch) {
-                      delay(100)
+                      delay(120)
                       focusRequester.requestFocus()
                       keyboardController?.show()
                   }
