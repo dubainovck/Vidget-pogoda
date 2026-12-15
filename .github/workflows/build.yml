@@ -43,8 +43,8 @@ jobs:
                   applicationId = "com.perm.weatherwidget"
                   minSdk = 31
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "2.3"
+                  versionCode = 6
+                  versionName = "2.4"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
@@ -91,12 +91,12 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
-              <application android:allowBackup="true" android:icon="@drawable/ic_launcher_blue" android:label="Погода" android:theme="@android:style/Theme.Material.NoActionBar">
+              <application android:allowBackup="true" android:icon="@drawable/ic_launcher_blue" android:label="Погода" android:theme="@style/Theme.AppMain">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
-                      android:windowSoftInputMode="stateVisible|adjustResize"
-                      android:theme="@style/Theme.TransparentOverlay">
+                      android:windowSoftInputMode="adjustResize"
+                      android:theme="@style/Theme.AppMain">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -113,13 +113,10 @@ jobs:
           cat << 'EOF' > app/src/main/res/values/styles.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <style name="Theme.TransparentOverlay" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:windowIsTranslucent">true</item>
-                  <item name="android:windowBackground">@android:color/transparent</item>
-                  <item name="android:windowContentOverlay">@null</item>
-                  <item name="android:backgroundDimEnabled">true</item>
-                  <item name="android:backgroundDimAmount">0.55</item>
-                  <item name="android:windowSoftInputMode">adjustResize</item>
+              <style name="Theme.AppMain" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#04070D</item>
+                  <item name="android:statusBarColor">#04070D</item>
+                  <item name="android:navigationBarColor">#04070D</item>
               </style>
           </resources>
           EOF
@@ -314,8 +311,7 @@ jobs:
                   95, 96, 99 -> "Гроза"; else -> "Пасмурно"
               }
           }
-          EOF
-          cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/WeatherWidget.kt
+          EOFcat << 'EOF' > app/src/main/java/com/perm/weatherwidget/WeatherWidget.kt
           package com.perm.weatherwidget
           import android.content.Context
           import androidx.compose.runtime.Composable
@@ -372,7 +368,6 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/perm/weatherwidget/MainActivity.kt
           package com.perm.weatherwidget
           import android.os.Bundle
-          import android.view.WindowManager
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.compose.animation.core.*
@@ -381,6 +376,7 @@ jobs:
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.lazy.*
           import androidx.compose.foundation.shape.*
+          import androidx.compose.foundation.text.BasicTextField
           import androidx.compose.material.icons.Icons
           import androidx.compose.material.icons.rounded.*
           import androidx.compose.material3.*
@@ -392,6 +388,7 @@ jobs:
           import androidx.compose.ui.geometry.Offset
           import androidx.compose.ui.graphics.*
           import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+          import androidx.compose.ui.text.TextStyle
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.unit.*
           import androidx.glance.appwidget.updateAll
@@ -402,8 +399,6 @@ jobs:
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                  window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                   setContent { MaterialTheme(colorScheme = darkColorScheme()) { WeatherLiquidGlassSheet(onClose = { finish() }) } }
               }
           }
@@ -428,7 +423,7 @@ jobs:
 
               LaunchedEffect(showSearch) {
                   if (showSearch) {
-                      delay(120)
+                      delay(150)
                       focusRequester.requestFocus()
                       keyboardController?.show()
                   }
@@ -460,22 +455,14 @@ jobs:
                   noiseFactor = 0.04f
               )
 
-              Box(modifier = Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+              Box(modifier = Modifier.fillMaxSize().background(Color(0xFF04070D)).statusBarsPadding().navigationBarsPadding().padding(12.dp)) {
                   Box(
-                      modifier = Modifier.fillMaxSize().clickable(
-                          interactionSource = remember { MutableInteractionSource() },
-                          indication = null,
-                          onClick = onClose
-                      )
-                  )
-
-                  Box(
-                      modifier = Modifier.fillMaxWidth().fillMaxHeight(0.84f).clip(RoundedCornerShape(36.dp))
-                          .background(Color(0xFF04070D)).border(1.2.dp, Color(0xFF60A5FA).copy(alpha = 0.32f), RoundedCornerShape(36.dp))
+                      modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(34.dp))
+                          .background(Color(0xFF04070D)).border(1.2.dp, Color(0xFF60A5FA).copy(alpha = 0.32f), RoundedCornerShape(34.dp))
                   ) {
                       LazyColumn(
                           modifier = Modifier.fillMaxSize().background(rezeBlueBrush).haze(state = hazeState, style = glassStyle),
-                          contentPadding = PaddingValues(top = if (showSearch) 215.dp else 145.dp, bottom = 105.dp, start = 18.dp, end = 18.dp),
+                          contentPadding = PaddingValues(top = if (showSearch) 210.dp else 140.dp, bottom = 100.dp, start = 18.dp, end = 18.dp),
                           verticalArrangement = Arrangement.spacedBy(10.dp)
                       ) {
                           item {
@@ -497,80 +484,93 @@ jobs:
                           }
                       }
 
-                      Column(
-                          modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp)
-                              .clip(RoundedCornerShape(28.dp)).hazeChild(state = hazeState, shape = RoundedCornerShape(28.dp))
-                              .background(Brush.verticalGradient(listOf(Color(0xFF38BDF8).copy(alpha = 0.16f), Color(0xFF0A162E).copy(alpha = 0.55f))))
-                              .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.38f), RoundedCornerShape(28.dp))
-                              .padding(horizontal = 18.dp, vertical = 13.dp)
-                      ) {
-                          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                              Column(modifier = Modifier.weight(1f)) {
-                                  val topCaption = if (weather.streetSubtitle.isNotBlank()) "WEATHER.COM · ${weather.streetSubtitle.uppercase()}" else "WEATHER.COM"
-                                  Text(topCaption, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8), maxLines = 1)
-                                  Text(weather.locationTitle, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
-                              }
-                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                  ExpressiveSpringButton(onClick = { showSearch = !showSearch; if (!showSearch) { searchQuery = ""; suggestions = emptyList() } }) {
-                                      Icon(Icons.Rounded.Search, "Поиск", tint = Color(0xFFBAE6FD))
+                      Box(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp)) {
+                          Box(
+                              modifier = Modifier.matchParentSize().clip(RoundedCornerShape(28.dp))
+                                  .hazeChild(state = hazeState, shape = RoundedCornerShape(28.dp))
+                                  .background(Brush.verticalGradient(listOf(Color(0xFF38BDF8).copy(alpha = 0.16f), Color(0xFF0A162E).copy(alpha = 0.65f))))
+                                  .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.38f), RoundedCornerShape(28.dp))
+                          )
+                          Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp)) {
+                              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                  Column(modifier = Modifier.weight(1f)) {
+                                      val topCaption = if (weather.streetSubtitle.isNotBlank()) "WEATHER.COM · ${weather.streetSubtitle.uppercase()}" else "WEATHER.COM"
+                                      Text(topCaption, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8), maxLines = 1)
+                                      Text(weather.locationTitle, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
                                   }
-                                  ExpressiveSpringButton(onClick = { scope.launch { weather = WeatherRepository.fetchWeather(); PermWeatherGlanceWidget().updateAll(context) } }) {
-                                      Icon(Icons.Rounded.Refresh, "Обновить", tint = Color(0xFFBAE6FD))
-                                  }
-                              }
-                          }
-                          if (showSearch) {
-                              Spacer(Modifier.height(10.dp))
-                              OutlinedTextField(
-                                  value = searchQuery,
-                                  onValueChange = { searchQuery = it },
-                                  placeholder = { Text("Введите город или улицу...", color = Color(0xFF93C5FD).copy(0.65f), fontSize = 13.sp) },
-                                  singleLine = true,
-                                  shape = RoundedCornerShape(20.dp),
-                                  colors = OutlinedTextFieldDefaults.colors(
-                                      focusedTextColor = Color.White,
-                                      unfocusedTextColor = Color.White,
-                                      cursorColor = Color(0xFF38BDF8),
-                                      focusedBorderColor = Color(0xFF38BDF8),
-                                      unfocusedBorderColor = Color(0xFF7DD3FC).copy(alpha = 0.4f)
-                                  ),
-                                  modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                                  trailingIcon = {
-                                      if (searchQuery.isNotEmpty()) {
-                                          IconButton(onClick = { searchQuery = ""; suggestions = emptyList() }) {
-                                              Icon(Icons.Rounded.Close, "Очистить", tint = Color(0xFF7DD3FC))
-                                          }
+                                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                      ExpressiveSpringButton(onClick = { showSearch = !showSearch; if (!showSearch) { searchQuery = ""; suggestions = emptyList() } }) {
+                                          Icon(Icons.Rounded.Search, "Поиск", tint = Color(0xFFBAE6FD))
+                                      }
+                                      ExpressiveSpringButton(onClick = { scope.launch { weather = WeatherRepository.fetchWeather(); PermWeatherGlanceWidget().updateAll(context) } }) {
+                                          Icon(Icons.Rounded.Refresh, "Обновить", tint = Color(0xFFBAE6FD))
+                                      }
+                                      ExpressiveSpringButton(onClick = onClose) {
+                                          Icon(Icons.Rounded.Close, "Закрыть", tint = Color(0xFFBAE6FD))
                                       }
                                   }
-                              )
-                              if (suggestions.isNotEmpty()) {
-                                  Spacer(Modifier.height(8.dp))
-                                  Column(
-                                      modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                                          .background(Color(0xFF060E1F).copy(alpha = 0.92f))
-                                          .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.3f), RoundedCornerShape(18.dp))
+                              }
+                              if (showSearch) {
+                                  Spacer(Modifier.height(10.dp))
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                          .background(Color(0xFF060E1F).copy(alpha = 0.9f))
+                                          .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                                          .padding(horizontal = 14.dp, vertical = 12.dp),
+                                      verticalAlignment = Alignment.CenterVertically
                                   ) {
-                                      suggestions.forEachIndexed { idx, item ->
-                                          Row(
-                                              modifier = Modifier.fillMaxWidth().clickable {
-                                                  WeatherRepository.selectLocation(item)
-                                                  searchQuery = ""
-                                                  suggestions = emptyList()
-                                                  showSearch = false
-                                                  keyboardController?.hide()
-                                                  scope.launch {
-                                                      weather = WeatherRepository.fetchWeather()
-                                                      PermWeatherGlanceWidget().updateAll(context)
-                                                  }
-                                              }.padding(horizontal = 14.dp, vertical = 11.dp),
-                                              verticalAlignment = Alignment.CenterVertically
-                                          ) {
-                                              Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
-                                              Spacer(Modifier.width(8.dp))
-                                              Text(item.displayLabel, fontSize = 13.sp, color = Color(0xFFF0F9FF), maxLines = 2)
+                                      BasicTextField(
+                                          value = searchQuery,
+                                          onValueChange = { searchQuery = it },
+                                          singleLine = true,
+                                          textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                                          cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                                          modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                          decorationBox = { innerTextField ->
+                                              if (searchQuery.isEmpty()) {
+                                                  Text("Введите город или улицу...", color = Color(0xFF93C5FD).copy(alpha = 0.65f), fontSize = 14.sp)
+                                              }
+                                              innerTextField()
                                           }
-                                          if (idx < suggestions.lastIndex) {
-                                              HorizontalDivider(color = Color(0xFF38BDF8).copy(alpha = 0.14f))
+                                      )
+                                      if (searchQuery.isNotEmpty()) {
+                                          Icon(
+                                              Icons.Rounded.Close,
+                                              contentDescription = "Очистить",
+                                              tint = Color(0xFF7DD3FC),
+                                              modifier = Modifier.size(20.dp).clickable { searchQuery = ""; suggestions = emptyList() }
+                                          )
+                                      }
+                                  }
+                                  if (suggestions.isNotEmpty()) {
+                                      Spacer(Modifier.height(8.dp))
+                                      Column(
+                                          modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                              .background(Color(0xFF060E1F).copy(alpha = 0.96f))
+                                              .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                                      ) {
+                                          suggestions.forEachIndexed { idx, item ->
+                                              Row(
+                                                  modifier = Modifier.fillMaxWidth().clickable {
+                                                      WeatherRepository.selectLocation(item)
+                                                      searchQuery = ""
+                                                      suggestions = emptyList()
+                                                      showSearch = false
+                                                      keyboardController?.hide()
+                                                      scope.launch {
+                                                          weather = WeatherRepository.fetchWeather()
+                                                          PermWeatherGlanceWidget().updateAll(context)
+                                                      }
+                                                  }.padding(horizontal = 14.dp, vertical = 11.dp),
+                                                  verticalAlignment = Alignment.CenterVertically
+                                              ) {
+                                                  Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                                                  Spacer(Modifier.width(8.dp))
+                                                  Text(item.displayLabel, fontSize = 13.sp, color = Color(0xFFF0F9FF), maxLines = 2)
+                                              }
+                                              if (idx < suggestions.lastIndex) {
+                                                  HorizontalDivider(color = Color(0xFF38BDF8).copy(alpha = 0.14f))
+                                              }
                                           }
                                       }
                                   }
@@ -612,7 +612,7 @@ jobs:
               val isPressed by interactionSource.collectIsPressedAsState()
               val scale by animateFloatAsState(if (isPressed) 0.84f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "s")
               Box(
-                  modifier = Modifier.scale(scale).size(42.dp).clip(CircleShape).background(Color(0xFF1E3A8A).copy(alpha = 0.45f))
+                  modifier = Modifier.scale(scale).size(40.dp).clip(CircleShape).background(Color(0xFF1E3A8A).copy(alpha = 0.45f))
                       .border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.35f), CircleShape).clickable(interactionSource, null, onClick = onClick),
                   contentAlignment = Alignment.Center
               ) { content() }
