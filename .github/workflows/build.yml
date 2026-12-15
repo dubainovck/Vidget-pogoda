@@ -8,6 +8,12 @@ jobs:
         run: |
           mkdir -p app/src/main/java/com/perm/weatherwidget app/src/main/res/values app/src/main/res/xml
 
+          cat << 'EOF' > gradle.properties
+          android.useAndroidX=true
+          android.enableJetifier=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+
           cat << 'EOF' > settings.gradle.kts
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement {
